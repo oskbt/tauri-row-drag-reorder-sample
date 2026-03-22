@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>Tauri Mouse Drag Reorder Demo</title>
+  <style>
+    body {
+      background: #1a1a1a;
+      color: #ddd;
+      font-family: sans-serif;
+      padding: 32px;
+    }
+    h2 { margin-bottom: 4px; }
+    p  { font-size: 13px; color: #aaa; margin-bottom: 16px; }
+
+    #list {
+      display: flex;
+      flex-direction: column;
+      width: 420px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: #2a2a2a;
+      border-bottom: 1px solid #333;
+      user-select: none;
+    }
+
+    .handle {
+      cursor: grab;
+      font-size: 18px;
+      color: #666;
+    }
+
+    /* ドラッグ中の行 */
+    .row.dragging {
+      opacity: 0.85;
+      transform: scale(0.97);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+      background: #333;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+
+    /* プレースホルダー（行先表示） */
+    .drag-placeholder {
+      border: 2px dashed #1e6fd9;
+      border-radius: 6px;
+      background: rgba(30, 111, 217, 0.08);
+      box-sizing: border-box;
+      flex-shrink: 0;
+    }
+
+    /* ドラッグ中はページ全体のカーソルを grabbing に */
+    body.is-dragging,
+    body.is-dragging * {
+      cursor: grabbing !important;
+      user-select: none !important;
+    }
+
+    #log {
+      margin-top: 20px;
+      font-size: 12px;
+      color: #888;
+    }
+  </style>
+</head>
+<body>
+  <h2>Drag to Reorder List Rows</h2>
+  <p>Drag the ⠿ handle to reorder rows. Works in Tauri WebView too.</p>
+
+  <div id="list">
+    <div class="row" data-id="1"><span class="handle">⠿</span> Item A</div>
+    <div class="row" data-id="2"><span class="handle">⠿</span> Item B</div>
+    <div class="row" data-id="3"><span class="handle">⠿</span> Item C</div>
+    <div class="row" data-id="4"><span class="handle">⠿</span> Item D</div>
+    <div class="row" data-id="5"><span class="handle">⠿</span> Item E</div>
+  </div>
+
+  <div id="log">Reorder result will appear here</div>
+
+  <script>
+    /**
+     * Enable mouse-drag reordering for list rows.
+     *
+     * In Tauri v2, the dragover event does not fire (blocked by the OS-level
+     * file drop handler), so we use mouse events instead of HTML5 DnD.
+     *
+     * @param {HTMLElement} container      - Parent element containing the rows
+     * @param {string} rowSelector         - CSS selector for draggable rows
+     * @param {string} handleSelector      - CSS selector for drag handles
+     * @param {function} onReorder         - Called with the new order (array of data-id values)
+     */
+    function initDragReorder(container, rowSelector, handleSelector, onReorder) {
+      container.querySelectorAll(handleSelector).forEach(handle => {
+        handle.addEventListener("mousedown", e => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+
+          const row     = handle.closest(rowSelector);
+          const rowRect = row.getBoundingClientRect();
+          const startY  = e.clientY;
+
+          // ── Drag start ───────────────────────────────────────────
+
+          document.body.classList.add("is-dragging");
+          row.classList.add("dragging");
+
+          // Insert a placeholder at the row's original position
+          const ph = document.createElement("div");
+          ph.className = "drag-placeholder";
+          ph.style.height = rowRect.height + "px";
+          container.insertBefore(ph, row);
+
+          // Lift the row out of flow so it can follow the cursor freely
+          row.style.position = "fixed";
+          row.style.top      = rowRect.top + "px";
+          row.style.left     = rowRect.left + "px";
+          row.style.width    = rowRect.width + "px";
+          row.style.zIndex   = "1000";
+          row.style.margin   = "0";
+
+          // ── mousemove: follow cursor & move placeholder ──────────
+
+          function onMove(ev) {
+            // Row follows the cursor vertically
+            row.style.top = (rowRect.top + ev.clientY - startY) + "px";
+
+            // Move placeholder to the projected drop position
+            const siblings = Array.from(container.querySelectorAll(rowSelector))
+              .filter(r => r !== row);
+
+            let inserted = false;
+            for (const sib of siblings) {
+              const rect = sib.getBoundingClientRect();
+              if (ev.clientY < rect.top + rect.height / 2) {
+                if (ph.nextElementSibling !== sib) container.insertBefore(ph, sib);
+                inserted = true;
+                break;
+              }
+            }
+            if (!inserted && siblings.length > 0 && ph !== container.lastElementChild) {
+              container.appendChild(ph);
+            }
+          }
+
+          // ── mouseup: finalize ────────────────────────────────────
+
+          function onUp() {
+            // Reset row styles
+            row.style.position = "";
+            row.style.top      = "";
+            row.style.left     = "";
+            row.style.width    = "";
+            row.style.zIndex   = "";
+            row.style.margin   = "";
+            row.classList.remove("dragging");
+            document.body.classList.remove("is-dragging");
+
+            // Insert row at the placeholder's position, then remove placeholder
+            container.insertBefore(row, ph);
+            ph.remove();
+
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+
+            // Pass the new order to the callback
+            const order = Array.from(container.querySelectorAll(rowSelector))
+              .map(r => r.dataset.id);
+            onReorder(order);
+          }
+
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        });
+      });
+    }
+
+    // ── Initialize ───────────────────────────────────────────────────
+
+    const list = document.getElementById("list");
+    const log  = document.getElementById("log");
+
+    initDragReorder(list, ".row", ".handle", order => {
+      log.textContent = "New order: " + order.join(", ");
+    });
+  </script>
+</body>
+</html>
